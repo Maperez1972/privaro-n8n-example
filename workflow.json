@@ -1,0 +1,127 @@
+{
+  "name": "Privaro + OpenAI (protect -> chat -> detokenize)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "n1-manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [-40, 0]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "assign-conversation-id",
+              "name": "conversation_id",
+              "type": "string",
+              "value": "={{ $now.toISO() }}-{{ $workflow.id }}-{{ $execution.id }}"
+            },
+            {
+              "id": "assign-raw-input",
+              "name": "raw_input",
+              "type": "string",
+              "value": "Hola, soy Juan Pérez, abogado de LegalCorp. Mi DNI es 12345678A y mi IBAN es ES7620770024003102575766. Necesito un borrador de respuesta sobre el contrato 45892."
+            }
+          ]
+        }
+      },
+      "id": "n2-set-input",
+      "name": "Sample Input",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [180, 0],
+      "notes": "In a real workflow, raw_input comes from your trigger (webhook, form, email, etc). conversation_id must be a real UUID-shaped string, reused across the Protect and Detokenize calls below -- Privaro's tokens are only unique within one conversation_id, not globally."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.PRIVARO_BASE_URL || 'https://api.privaro.ai' }}/v1/proxy/protect",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "X-Privaro-Key", "value": "={{ $env.PRIVARO_API_KEY }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ prompt: $json.raw_input, pipeline_id: $env.PRIVARO_PIPELINE_ID, conversation_id: $json.conversation_id }) }}",
+        "options": {}
+      },
+      "id": "n3-privaro-protect",
+      "name": "Privaro - Protect",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [400, 0],
+      "notes": "Endpoint verified against app/routers/proxy.py in the privaro-proxy repo. Requires PRIVARO_API_KEY and PRIVARO_PIPELINE_ID set as n8n environment variables (Settings -> Environments) or edited directly into the header/body values above."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Authorization", "value": "=Bearer {{ $env.OPENAI_API_KEY }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.OPENAI_MODEL || 'gpt-4o-mini', messages: [ { role: 'system', content: 'You are a helpful assistant. Work only with sanitized placeholders like [NM-0001] -- never guess what they might stand for.' }, { role: 'user', content: $json.protected_prompt } ] }) }}",
+        "options": {}
+      },
+      "id": "n4-openai-chat",
+      "name": "OpenAI - Chat Completion",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [620, 0],
+      "notes": "Sends ONLY the sanitized protected_prompt from the previous node -- the real PII never reaches OpenAI. Requires OPENAI_API_KEY set as an n8n environment variable."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.PRIVARO_BASE_URL || 'https://api.privaro.ai' }}/v1/proxy/detokenize",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "X-Privaro-Key", "value": "={{ $env.PRIVARO_API_KEY }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $json.choices[0].message.content, pipeline_id: $env.PRIVARO_PIPELINE_ID, conversation_id: $('Sample Input').item.json.conversation_id }) }}",
+        "options": {}
+      },
+      "id": "n5-privaro-detokenize",
+      "name": "Privaro - Detokenize",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [840, 0],
+      "notes": "IMPORTANT: conversation_id here must be the EXACT SAME value used in the Protect call -- pulled directly from the Sample Input node so it always matches, rather than risking it drift out of sync if edited separately. This endpoint is /v1/proxy/detokenize, not /v1/proxy/reveal (that path does not exist in the real API)."
+      }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{ "node": "Sample Input", "type": "main", "index": 0 }]]
+    },
+    "Sample Input": {
+      "main": [[{ "node": "Privaro - Protect", "type": "main", "index": 0 }]]
+    },
+    "Privaro - Protect": {
+      "main": [[{ "node": "OpenAI - Chat Completion", "type": "main", "index": 0 }]]
+    },
+    "OpenAI - Chat Completion": {
+      "main": [[{ "node": "Privaro - Detokenize", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
